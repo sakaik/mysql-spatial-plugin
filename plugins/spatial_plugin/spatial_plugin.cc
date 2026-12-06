@@ -4219,6 +4219,178 @@ static long long stx_npoints(UDF_INIT *, UDF_ARGS *args, char *is_null,
 
 static void stx_npoints_deinit(UDF_INIT *) {}
 
+// ----- stx_envelope ----------------------------------------------------------
+// Minimum bounding rectangle of a geometry, for any SRS.
+// MySQL's ST_Envelope() raises ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS for
+// geographic SRSs. stx_envelope() takes the min/max of the vertex coordinates
+// instead, exactly as if the geometry were in SRID 0, and returns the result
+// in the input's SRID. It is equivalent to
+//   ST_SRID(ST_Envelope(ST_SRID(g, 0)), ST_SRID(g))
+// Geodesic edges, antimeridian crossing and poles are deliberately ignored:
+// the result is always a box of at most 4 corners, and how to interpret it
+// is left to the caller.
+// Like ST_Envelope(): POINT for a single location, LINESTRING for a vertical
+// or horizontal extent, GEOMETRYCOLLECTION EMPTY for an empty geometry.
+
+struct WkbExtent {
+  double minx = 0, miny = 0, maxx = 0, maxy = 0;
+  bool empty = true;
+  void add(double x, double y) {
+    if (std::isnan(x) || std::isnan(y)) return;  // empty point
+    if (empty) {
+      minx = maxx = x;
+      miny = maxy = y;
+      empty = false;
+      return;
+    }
+    minx = std::min(minx, x);
+    maxx = std::max(maxx, x);
+    miny = std::min(miny, y);
+    maxy = std::max(maxy, y);
+  }
+};
+
+class WkbExtentReader {
+ public:
+  WkbExtentReader(const unsigned char *p, const unsigned char *end)
+      : p_(p), end_(end) {}
+
+  // Reads one WKB geometry (recursively for collections).
+  bool read_geometry(WkbExtent &ext, int depth = 0) {
+    if (depth > 64) return false;
+    if (p_ >= end_) return false;
+    unsigned char bo = *p_++;
+    if (bo > 1) return false;
+    bool saved_le = le_;
+    le_ = (bo == 1);
+    uint32_t type;
+    if (!read_u32(type)) return false;
+    bool ok = false;
+    switch (type) {
+      case 1: ok = read_points(ext, 1); break;
+      case 2: {
+        uint32_t n;
+        ok = read_u32(n) && read_points(ext, n);
+        break;
+      }
+      case 3: ok = read_rings(ext); break;
+      case 4: case 5: case 6: case 7: {
+        uint32_t n;
+        if (!read_u32(n)) break;
+        ok = true;
+        for (uint32_t i = 0; i < n && ok; ++i) ok = read_geometry(ext, depth + 1);
+        break;
+      }
+      default: break;
+    }
+    le_ = saved_le;
+    return ok;
+  }
+
+  bool at_end() const { return p_ == end_; }
+
+ private:
+  bool read_u32(uint32_t &v) {
+    if (end_ - p_ < 4) return false;
+    std::memcpy(&v, p_, 4);
+    if (!le_) v = __builtin_bswap32(v);
+    p_ += 4;
+    return true;
+  }
+  bool read_double(double &d) {
+    if (end_ - p_ < 8) return false;
+    uint64_t u;
+    std::memcpy(&u, p_, 8);
+    if (!le_) u = __builtin_bswap64(u);
+    std::memcpy(&d, &u, 8);
+    p_ += 8;
+    return true;
+  }
+  bool read_points(WkbExtent &ext, uint32_t n) {
+    if (static_cast<uint64_t>(end_ - p_) < static_cast<uint64_t>(n) * 16)
+      return false;
+    for (uint32_t i = 0; i < n; ++i) {
+      double x, y;
+      read_double(x);
+      read_double(y);
+      ext.add(x, y);
+    }
+    return true;
+  }
+  bool read_rings(WkbExtent &ext) {
+    uint32_t nrings;
+    if (!read_u32(nrings)) return false;
+    for (uint32_t i = 0; i < nrings; ++i) {
+      uint32_t n;
+      if (!read_u32(n) || !read_points(ext, n)) return false;
+    }
+    return true;
+  }
+
+  const unsigned char *p_;
+  const unsigned char *end_;
+  bool le_ = true;
+};
+
+static bool stx_envelope_init(UDF_INIT *initid, UDF_ARGS *args, char *msg) {
+  if (args->arg_count != 1) {
+    strcpy(msg, "stx_envelope() requires 1 argument");
+    return true;
+  }
+  args->arg_type[0] = STRING_RESULT;
+  initid->maybe_null = 1;
+  initid->ptr = nullptr;
+  return false;
+}
+
+static char *stx_envelope(UDF_INIT *initid, UDF_ARGS *args, char *result,
+                          unsigned long *length, char *is_null, char *error) {
+  if (initid->ptr) { free(initid->ptr); initid->ptr = nullptr; }
+  if (!args->args[0]) { *is_null = 1; return nullptr; }
+
+  const char *data = args->args[0];
+  size_t len = args->lengths[0];
+  if (len < 4 + 5) {
+    my_error(ER_GIS_INVALID_DATA, MYF(0), "stx_envelope");
+    *error = 1;
+    return nullptr;
+  }
+  uint32_t srid;
+  std::memcpy(&srid, data, 4);
+
+  const unsigned char *p = reinterpret_cast<const unsigned char *>(data) + 4;
+  WkbExtentReader reader(p, reinterpret_cast<const unsigned char *>(data) + len);
+  WkbExtent ext;
+  if (!reader.read_geometry(ext) || !reader.at_end()) {
+    my_error(ER_GIS_INVALID_DATA, MYF(0), "stx_envelope");
+    *error = 1;
+    return nullptr;
+  }
+
+  std::string wkb;
+  if (ext.empty) {
+    wkb = write_geometrycollection_empty(srid);
+  } else if (ext.minx == ext.maxx && ext.miny == ext.maxy) {
+    wkb = write_point_wkb(srid, ext.minx, ext.miny);
+  } else if (ext.minx == ext.maxx || ext.miny == ext.maxy) {
+    // Raw WKB coordinate order is kept, so the Cartesian container is used
+    // for every SRS (the writer copies coordinates as they are).
+    Linestring ls{{ext.minx, ext.miny}, {ext.maxx, ext.maxy}};
+    wkb = write_linestring(srid, ls);
+  } else {
+    Polygon poly;
+    poly.outer() = {{ext.minx, ext.miny}, {ext.maxx, ext.miny},
+                    {ext.maxx, ext.maxy}, {ext.minx, ext.maxy},
+                    {ext.minx, ext.miny}};
+    wkb = write_polygon(srid, poly);
+  }
+  return return_wkb(initid, wkb, result, length);
+}
+
+static void stx_envelope_deinit(UDF_INIT *initid) {
+  if (initid->ptr) free(initid->ptr);
+}
+
 // ----- stx_makeline ----------------------------------------------------------
 // Creates a LineString from two Points or from a MultiPoint.
 // stx_makeline(point1, point2) -> LineString
@@ -5415,6 +5587,8 @@ static const udf_entry udf_table[] = {
      stx_buffer_deinit},
     {"stx_buffer_strategy", STRING_RESULT, (Udf_func_any)stx_buffer_strategy,
      stx_buffer_strategy_init, stx_buffer_strategy_deinit},
+    {"stx_envelope", STRING_RESULT, (Udf_func_any)stx_envelope,
+     stx_envelope_init, stx_envelope_deinit},
     // DMS conversion functions
     {"stx_dms2deg", REAL_RESULT, (Udf_func_any)stx_dms2deg,
      stx_dms2deg_init, stx_dms2deg_deinit},

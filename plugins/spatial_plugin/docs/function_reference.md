@@ -73,6 +73,7 @@ Geographic calculations use Vincenty's formulae on the WGS84 ellipsoid.
 | [STX_HexGrid](#stx_hexgrid) | GEOMETRY | 六角形グリッド生成 / Hexagonal grid generation |
 | [STX_Buffer](#stx_buffer) | GEOMETRY | バッファ（地理座標でも全型対応） / Buffer (all types, incl. geographic) |
 | [STX_Buffer_Strategy](#stx_buffer_strategy) | STRING | STX_Buffer 用ストラテジ値 / Strategy value for STX_Buffer |
+| [STX_Envelope](#stx_envelope) | GEOMETRY | 最小外接矩形（地理座標でもエラーにしない） / Minimum bounding rectangle (also for geographic) |
 | [STX_MakeValid](#stx_makevalid) | GEOMETRY | 不正ジオメトリ修復 / Repair invalid geometry (GEOS) |
 | [STX_LineMerge](#stx_linemerge) | GEOMETRY | ライン結合 / Merge connected LineStrings (GEOS) |
 | [STX_Voronoi](#stx_voronoi) | GEOMETRY | ボロノイ図 / Voronoi diagram (GEOS) |
@@ -1980,6 +1981,59 @@ SELECT HEX(STX_Buffer_Strategy('end_flat')) = HEX(ST_Buffer_Strategy('end_flat')
 
 ---
 
+### STX_Envelope
+
+ジオメトリの最小外接矩形（MBR）を返す。MySQL 標準の `ST_Envelope()` は地理座標系（SRID 4326 等）で `ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS`（ERROR 3618）になるが、`STX_Envelope()` は座標系を問わずエラーにしない。
+Returns the minimum bounding rectangle (MBR) of a geometry. MySQL's `ST_Envelope()` raises `ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS` (ERROR 3618) for geographic SRSs (SRID 4326, etc.); `STX_Envelope()` works for any SRS.
+
+```sql
+STX_Envelope(geometry) -> GEOMETRY
+```
+
+#### 引数 (Arguments)
+
+| 引数 (Arg) | 型 (Type) | 説明 (Description) |
+|---|---|---|
+| geometry | GEOMETRY | 任意のジオメトリ（GEOMETRYCOLLECTION を含む）/ Any geometry (including GEOMETRYCOLLECTION) |
+
+#### 戻り値 (Return Value)
+
+頂点座標の最小値・最大値で作る矩形。SRID は入力と同じ。`ST_Envelope()` と同様に、点なら POINT、縦または横一直線なら LINESTRING、空なら GEOMETRYCOLLECTION EMPTY を返す。
+A box built from the minimum and maximum vertex coordinates, in the input's SRID. As with `ST_Envelope()`, a single location returns a POINT, a vertical or horizontal extent returns a LINESTRING, and an empty geometry returns GEOMETRYCOLLECTION EMPTY.
+
+#### 使用例 (Examples)
+
+```sql
+-- Geographic: ST_Envelope() fails, STX_Envelope() works
+SELECT ST_AsText(ST_Envelope(ST_GeomFromText('LINESTRING(35 139, 36 140)', 4326)));
+-- ERROR 3618 (22S00): st_envelope(LINESTRING) has not been implemented for geographic spatial reference systems.
+SELECT ST_AsText(STX_Envelope(ST_GeomFromText('LINESTRING(35 139, 36 140)', 4326)));
+-- POLYGON((35 139,35 140,36 140,36 139,35 139))
+
+-- Cartesian: same result as ST_Envelope()
+SELECT ST_AsText(STX_Envelope(ST_GeomFromText('LINESTRING(1 1, 2 2)')));
+-- POLYGON((1 1,2 1,2 2,1 2,1 1))
+```
+
+#### 備考 (Notes)
+
+- 計算は「SRID 0 とみなして `ST_Envelope()` を取り、元の SRID に戻す」のと同じで、`ST_SRID(ST_Envelope(ST_SRID(g, 0)), ST_SRID(g))` と等価。
+  The computation is the same as taking `ST_Envelope()` as if the geometry were in SRID 0 and restoring the original SRID; it is equivalent to `ST_SRID(ST_Envelope(ST_SRID(g, 0)), ST_SRID(g))`.
+- 地理座標系では、頂点の緯度・経度の最小値・最大値を取るだけで、地球の曲面は考慮しない。結果の解釈は利用者に委ねる。具体的には次の点に注意。
+  For geographic SRSs only the minimum and maximum vertex latitude/longitude are taken; the curvature of the earth is not considered, and interpreting the result is left to the caller. In particular:
+  - 辺は測地線として扱われるため、東西に長い辺は極側にふくらみ、矩形からはみ出すことがある（高緯度・長距離ほど大きい）。
+    Edges are geodesics, so long east-west edges bulge poleward and may leave the box (more so at high latitudes and over long distances).
+  - 返す POLYGON の上下の辺も測地線として解釈されるため、厳密な緯線の範囲にはならない。
+    The top and bottom edges of the returned POLYGON are also interpreted as geodesics, so it does not exactly follow parallels.
+  - 日付変更線をまたぐジオメトリは、地球をほぼ一周する幅の矩形になる（例: 経度 179 と -179 の線 → 経度 -179〜179）。
+    Geometries crossing the antimeridian get a box spanning almost the whole globe (e.g. a line between longitudes 179 and -179 gives -179 to 179).
+  - 極を含むポリゴンでも、矩形は頂点の範囲までしか広がらない。
+    For a polygon containing a pole, the box only extends to the vertex range.
+- PostGIS: `ST_Envelope(geometry)`（geography 版はなく、SRID 4326 でも平面として計算する点で同じ）/ `ST_Envelope(geometry)` (no geography version; it also computes on the plane for SRID 4326)
+- MySQL 標準: `ST_Envelope()`（地理座標系ではエラー / errors for geographic SRSs）
+
+---
+
 ## GEOS-based Functions / GEOS ベース関数
 
 以下の関数は [GEOS](https://libgeos.org/) ライブラリ（静的リンク）を使用して実装されている。
@@ -2737,8 +2791,8 @@ SELECT ST_Area(STX_Concavehullofpolygons(ST_GeomFromText(
 INSTALL PLUGIN spatial_plugin SONAME 'spatial_plugin.so';
 ```
 
-`INSTALL PLUGIN` を実行すると全64関数が自動的に登録される。個別の `CREATE FUNCTION` は不要。
-All 64 functions are automatically registered upon `INSTALL PLUGIN`. No separate `CREATE FUNCTION` statements are needed.
+`INSTALL PLUGIN` を実行すると全65関数が自動的に登録される。個別の `CREATE FUNCTION` は不要。
+All 65 functions are automatically registered upon `INSTALL PLUGIN`. No separate `CREATE FUNCTION` statements are needed.
 
 ### 登録済み関数の確認 (Verifying Registered Functions)
 

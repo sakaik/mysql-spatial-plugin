@@ -2798,6 +2798,67 @@ CALL assert_error('buffer: geo GEOMETRYCOLLECTION input -> 3516',
   'stx_buffer(ST_GeomFromText(''GEOMETRYCOLLECTION(POINT(35 139))'', 4326), 1)', 3516);
 
 -- =============================================================================
+-- stx_envelope
+-- =============================================================================
+
+-- Cartesian: same result as ST_Envelope
+CALL assert_eq_text('envelope: LINESTRING',
+  ST_AsText(stx_envelope(ST_GeomFromText('LINESTRING(1 1,2 2)'))),
+  'POLYGON((1 1,2 1,2 2,1 2,1 1))');
+CALL assert_eq_text('envelope: POLYGON with hole',
+  ST_AsText(stx_envelope(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 1))'))),
+  'POLYGON((0 0,4 0,4 4,0 4,0 0))');
+CALL assert_eq_text('envelope: POINT -> POINT',
+  ST_AsText(stx_envelope(ST_GeomFromText('POINT(1 2)'))), 'POINT(1 2)');
+CALL assert_eq_text('envelope: vertical line -> LINESTRING',
+  ST_AsText(stx_envelope(ST_GeomFromText('LINESTRING(1 1,1 3)'))), 'LINESTRING(1 1,1 3)');
+CALL assert_eq_text('envelope: horizontal line -> LINESTRING',
+  ST_AsText(stx_envelope(ST_GeomFromText('LINESTRING(1 1,3 1)'))), 'LINESTRING(1 1,3 1)');
+CALL assert_eq_text('envelope: MULTIPOINT same point -> POINT',
+  ST_AsText(stx_envelope(ST_GeomFromText('MULTIPOINT((1 1),(1 1))'))), 'POINT(1 1)');
+CALL assert_eq_text('envelope: GEOMETRYCOLLECTION',
+  ST_AsText(stx_envelope(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(2 2,5 3))'))),
+  'POLYGON((1 1,5 1,5 3,1 3,1 1))');
+CALL assert_eq_text('envelope: nested GEOMETRYCOLLECTION with empty member',
+  ST_AsText(stx_envelope(ST_GeomFromText('GEOMETRYCOLLECTION(GEOMETRYCOLLECTION EMPTY,POINT(1 1))'))),
+  'POINT(1 1)');
+CALL assert_eq_text('envelope: GEOMETRYCOLLECTION EMPTY',
+  ST_AsText(stx_envelope(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'))), 'GEOMETRYCOLLECTION EMPTY');
+CALL assert_eq_int('envelope: NULL -> NULL',
+  stx_envelope(NULL) IS NULL, 1);
+CALL assert_eq_int('envelope: projected SRID kept',
+  ST_SRID(stx_envelope(ST_GeomFromText('POINT(1 1)', 3857))), 3857);
+CALL assert_eq_int('envelope: equals ST_Envelope (MULTIPOLYGON, SRID 0)',
+  ST_Equals(stx_envelope(ST_GeomFromText('MULTIPOLYGON(((0 0,3 0,3 3,0 0)),((5 5,6 5,6 7,5 5)))')),
+            ST_Envelope(ST_GeomFromText('MULTIPOLYGON(((0 0,3 0,3 3,0 0)),((5 5,6 5,6 7,5 5)))'))), 1);
+
+-- Geographic: no error; equals ST_SRID(ST_Envelope(ST_SRID(g, 0)), srid)
+SET @g = ST_GeomFromText('LINESTRING(35 139,36 140)', 4326);
+CALL assert_eq_text('envelope: geo LINESTRING',
+  ST_AsText(stx_envelope(@g)), 'POLYGON((35 139,35 140,36 140,36 139,35 139))');
+CALL assert_eq_int('envelope: geo SRID kept', ST_SRID(stx_envelope(@g)), 4326);
+CALL assert_eq_int('envelope: geo equals SRID 0 round trip',
+  ST_Equals(stx_envelope(@g), ST_SRID(ST_Envelope(ST_SRID(@g, 0)), 4326)), 1);
+SET @g = ST_GeomFromText('MULTIPOLYGON(((35 139,35 140,36 140,35 139)),((30 130,31 130,31 131,30 130)))', 4326);
+CALL assert_eq_int('envelope: geo MULTIPOLYGON equals SRID 0 round trip',
+  ST_Equals(stx_envelope(@g), ST_SRID(ST_Envelope(ST_SRID(@g, 0)), 4326)), 1);
+CALL assert_eq_text('envelope: geo POINT -> POINT',
+  ST_AsText(stx_envelope(ST_GeomFromText('POINT(35 139)', 4326))), 'POINT(35 139)');
+-- Antimeridian is not handled (documented): vertex min/max only
+CALL assert_eq_text('envelope: geo antimeridian -> plain min/max',
+  ST_AsText(stx_envelope(ST_GeomFromText('LINESTRING(35 179,36 -179)', 4326))),
+  'POLYGON((35 -179,35 179,36 179,36 -179,35 -179))');
+-- The standard function still refuses geographic SRS
+CALL assert_error('envelope: ST_Envelope geo -> 3618 (reference)',
+  'ST_Envelope(ST_GeomFromText(''POINT(35 139)'', 4326))', 3618);
+
+-- Errors
+CALL assert_error('envelope: invalid data -> 3037',
+  'stx_envelope(''abc'')', 3037);
+CALL assert_error('envelope: truncated WKB -> 3037',
+  'stx_envelope(LEFT(ST_GeomFromText(''LINESTRING(1 1,2 2)''), 20))', 3037);
+
+-- =============================================================================
 -- Summary
 -- =============================================================================
 

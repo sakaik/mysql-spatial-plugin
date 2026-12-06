@@ -8,7 +8,7 @@ MySQL に不足している空間関数を追加するプラグインです。[B
 
 各関数の動作確認状況や既知の制限事項については [CHECKLIST.md](CHECKLIST.md) を参照してください。
 
-## 関数一覧（64関数）
+## 関数一覧（65関数）
 
 ### 空間計測・述語
 
@@ -45,6 +45,7 @@ MySQL に不足している空間関数を追加するプラグインです。[B
 | `STX_HexGrid(size, geom)` | バウンディングボックスを覆う六角形グリッド |
 | `STX_Buffer(geom, dist [, strategy...])` | バッファ（地理座標でも全ジオメトリ型対応・測地線計算、距離はメートル） |
 | `STX_Buffer_Strategy(name [, value])` | `STX_Buffer` 用ストラテジ値（`ST_Buffer_Strategy` とバイト互換） |
+| `STX_Envelope(geom)` | 最小外接矩形（地理座標でもエラーにしない。頂点の最小・最大で、地球の曲面は考慮しない） |
 
 ### 座標変換
 
@@ -223,7 +224,7 @@ INSTALL PLUGIN spatial_plugin SONAME 'spatial_plugin-mysql-26.7.0-glibc-2.34.so'
 INSTALL PLUGIN spatial_plugin SONAME 'spatial_plugin.so';
 ```
 
-全64関数が自動的に登録されます。個別の `CREATE FUNCTION` は不要です。
+全65関数が自動的に登録されます。個別の `CREATE FUNCTION` は不要です。
 
 ```sql
 -- 確認 — spatial_plugin_built_for に .so のビルド対象 MySQL バージョンが表示される

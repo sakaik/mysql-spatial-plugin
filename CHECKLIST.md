@@ -37,6 +37,7 @@
 | [`STX_HexGrid(size, geom)`](plugins/spatial_plugin/docs/function_reference.md#stx_hexgrid) | バウンディングボックスを覆う六角形グリッド | https://sakaik.hateblo.jp/entry/20260328/STX_HexGrid_func |
 | [`STX_Buffer(geom, dist [, strategy...])`](plugins/spatial_plugin/docs/function_reference.md#stx_buffer) | バッファ（地理座標でも全ジオメトリ型対応）。GEOMETRYCOLLECTION 入力は非対応 | |
 | [`STX_Buffer_Strategy(name [, value])`](plugins/spatial_plugin/docs/function_reference.md#stx_buffer_strategy) | `STX_Buffer` 用ストラテジ値を生成 | |
+| [`STX_Envelope(geom)`](plugins/spatial_plugin/docs/function_reference.md#stx_envelope) | 最小外接矩形（地理座標でもエラーにしない。頂点の最小・最大） | |
 
 ## 座標変換
 

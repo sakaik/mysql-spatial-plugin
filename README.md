@@ -8,7 +8,7 @@ Provides GIS functions missing from MySQL, including distance-based queries, spa
 
 For testing status and known limitations of each function, see [CHECKLIST.md](CHECKLIST.md).
 
-## Functions (64)
+## Functions (65)
 
 ### Spatial Measurement & Predicates
 
@@ -45,6 +45,7 @@ For testing status and known limitations of each function, see [CHECKLIST.md](CH
 | `STX_HexGrid(size, geom)` | Hexagonal grid covering bounding box |
 | `STX_Buffer(geom, dist [, strategy...])` | Buffer for all geometry types, including geographic (geodesic, metres) |
 | `STX_Buffer_Strategy(name [, value])` | Strategy value for `STX_Buffer` (byte-compatible with `ST_Buffer_Strategy`) |
+| `STX_Envelope(geom)` | Minimum bounding rectangle for any SRS (`ST_Envelope` errors for geographic); vertex min/max, earth curvature not considered |
 
 ### Coordinate Transformations
 
@@ -224,7 +225,7 @@ INSTALL PLUGIN spatial_plugin SONAME 'spatial_plugin-mysql-26.7.0-glibc-2.34.so'
 INSTALL PLUGIN spatial_plugin SONAME 'spatial_plugin.so';
 ```
 
-All 64 functions are registered automatically. No `CREATE FUNCTION` needed.
+All 65 functions are registered automatically. No `CREATE FUNCTION` needed.
 
 ```sql
 -- Verify — spatial_plugin_built_for shows the exact MySQL version the .so was compiled against
